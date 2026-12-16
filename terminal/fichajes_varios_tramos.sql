@@ -41,7 +41,7 @@ begin
     return jsonb_build_object('ok', false, 'error', 'lectura');
   end if;
 
-  if p_momento is not null and p_momento <= now() and p_momento > now() - interval '24 hours' then
+  if p_momento is not null and p_momento <= now() and p_momento > now() - interval '7 days' then
     v_now := p_momento; v_offline := true;
   end if;
   -- Misma convención de fecha que la app de limpieza

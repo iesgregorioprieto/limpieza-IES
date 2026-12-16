@@ -368,7 +368,10 @@ async function rpc(fn, args){
       new Promise((_, rej) => setTimeout(() => rej(new Error('timeout')), 9000))
     ]);
     if(r.error){
-      const red = !navigator.onLine || /fetch|network|timeout|Load failed/i.test(r.error.message || '');
+      // Base de datos pausada, arrancando o caída: responde con 5xx o sin código de
+      // error. Se trata como "sin conexión" para que el fichaje se guarde y no se pierda.
+      const red = !navigator.onLine || !r.error.code || r.status >= 502
+        || /fetch|network|timeout|Load failed/i.test(r.error.message || '');
       return { error: r.error, red };
     }
     return { data: r.data };
@@ -483,7 +486,7 @@ async function procesar(code){
       COLA.push({ code, at: new Date().toISOString() }); LS.set('tc_cola', COLA);
       pintarBanner();
       mostrarRes({ color: 'var(--amber)', ico: 'ti-device-floppy', tit: 'FICHAJE GUARDADO',
-        gran: fmtH(new Date().toISOString()), sub: 'No hay internet. Se enviará solo cuando vuelva la conexión.', tipo: 'aviso' });
+        gran: fmtH(new Date().toISOString()), sub: 'Ahora no hay conexión. Su hora queda guardada y se enviará sola.', tipo: 'aviso' });
     }
     return;
   }
@@ -686,6 +689,9 @@ async function enviarCola(){
     const it = COLA[0];
     const r = await rpc('terminal_leer', { p_token: TOKEN, p_llavero: it.code, p_momento: it.at });
     if(r.red){ pintarBanner(true); return; }
+    // Si el servidor da error, el fichaje sigue guardado y se reintenta más tarde
+    if(r.error){ console.error(r.error); return; }
+    if(r.data?.error === 'terminal'){ terminalNoAutorizado(); return; }
     COLA.shift(); LS.set('tc_cola', COLA);
   }
   pintarBanner(false);
