@@ -1091,9 +1091,6 @@ async function initApp(){
   // ¿La app se abrió tocando una tarjeta NFC? (URL con ?dep=ID)
   try{ const dp=new URLSearchParams(location.search).get('dep'); if(dp) pendingNfcDep=dp; }catch(_){}
 
-  // Enlaces antiguos de fichaje (?fichar=1): ya no fichan, solo se limpia la URL
-  try{ if(new URLSearchParams(location.search).get('fichar')==='1') history.replaceState({},'',location.origin+location.pathname); }catch(_){}
-
   // Si viene de NFC, mostrar pantalla especial de selección rápida
   if(pendingNfcDep){
     renderSeleccionNFC();
@@ -2053,31 +2050,6 @@ async function startJornada(){
   return true;
 }
 
-async function finalizarJornada(){
-  if(!selW)return;
-  const sec=getSectorForWorker(selW);
-  const deps=sec?.deps||[];
-  const pendientes=deps.filter(d=>!S.depLog[selW.id]?.[d.id]?.done);
-  const msg=pendientes.length>0
-    ? `¿Finalizar tu jornada?\n\nAún quedan ${pendientes.length} dependencia(s) sin limpiar.`
-    : '¿Finalizar tu jornada?\n\n¡Has completado todas las dependencias!';
-  if(!confirm(msg))return;
-  const hoy=new Date().toISOString().split('T')[0];
-  // Asegurar que hay jornada iniciada
-  if(!S.todayLog[selW.id]?.start){
-    await startJornada();
-  }
-  const {error:errJor}=await sb.from('limpieza_jornadas').update({hora_fin:new Date().toISOString()}).eq('trabajador_id',selW.id).eq('fecha',hoy);
-  if(errJor){
-    console.error(errJor);
-    toast('⚠️ No se pudo cerrar la jornada. Comprueba la conexión.',true);
-    return;
-  }
-  if(S.todayLog[selW.id]) S.todayLog[selW.id].end=Date.now();
-  toast('¡Hasta mañana!');
-  setTimeout(()=>backToWho(),1200);
-}
-
 // Abre el escáner sin haber seleccionado dependencia:
 // al leer el QR (o tocar NFC) activa la que corresponda directamente.
 function abrirScannerLibre(){
@@ -2232,7 +2204,6 @@ function _nfcExtraerCodigo(msg){
     }}catch(_){}
     for(const txt of candidatos){
       if(!txt) continue;
-      if(/[?&]fichar=1/.test(txt)||txt==='IES_FICHAJE') return '__FICHAJE__';
       const m=txt.match(/[?&]dep=([\w-]+)/)||txt.match(/IES_DEP_([\w-]+)/);
       if(m) return m[1];
     }
@@ -2305,9 +2276,6 @@ function _rutaNFC(cod){
 
   // Panel de administración abierto: no interferir
   if(document.getElementById('adm-ov')?.style.display==='flex'){ return; }
-
-  // Tarjeta de FICHAR: siempre manda
-  if(cod==='__FICHAJE__'){ toast('El fichaje se hace en CONSERJERÍA con tu llavero',true); return; }
 
   // Si está rellenando el checklist, no interrumpir
   if(modalOpen){ toast('Termina primero la lista de tareas',true); return; }
@@ -2445,10 +2413,6 @@ function scanFrame(){
     _qrCtx.drawImage(v,0,0);
     const img=_qrCtx.getImageData(0,0,c.width,c.height);
     const code=jsQR(img.data,img.width,img.height,{inversionAttempts:'dontInvert'});
-    if(code && (code.data.includes('fichar=1')||code.data==='IES_FICHAJE')){
-      toast('El fichaje se hace en CONSERJERÍA con tu llavero',true);
-      return;
-    }
     if(code && code.data.startsWith('IES_DEP_')){
       const did=code.data.replace('IES_DEP_','');
       procesarCodigoLeido(did,'QR');
