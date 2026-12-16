@@ -1,0 +1,46 @@
+# ============================================================
+# DESPERTADOR SUPABASE · Limpieza IES Gregorio Prieto
+# Supabase (plan gratuito) pausa el proyecto tras 7 días sin uso.
+# Este aviso entra cada 2 días a consultar la base de datos para
+# que nunca llegue a dormirse. Si falla, GitHub manda un correo.
+# ============================================================
+name: Despertador Supabase
+
+on:
+  schedule:
+    - cron: '17 6 */2 * *'   # cada 2 días a las 07:17 (hora de invierno)
+  workflow_dispatch:          # botón "Run workflow" para probarlo a mano
+
+permissions:
+  actions: write              # para reactivarse solo (ver último paso)
+
+jobs:
+  despertar:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Consultar Supabase
+        env:
+          URL: https://wtxgisivjvxhcvnjsrxp.supabase.co
+          KEY: sb_publishable_AeaFJyjgL1nG2DmaYFlIcQ_Uk57OCT8
+        run: |
+          for intento in 1 2 3; do
+            code=$(curl -s -o respuesta.txt -w '%{http_code}' --max-time 30 \
+              "$URL/rest/v1/limpieza_config?select=id&limit=1" \
+              -H "apikey: $KEY" -H "Authorization: Bearer $KEY")
+            echo "Intento $intento → HTTP $code"
+            if [ "$code" = "200" ]; then
+              echo "✅ Supabase despierto"; exit 0
+            fi
+            sleep 20
+          done
+          echo "❌ Supabase no responde (¿proyecto pausado?). Entra en supabase.com y pulsa Restore."
+          cat respuesta.txt || true
+          exit 1
+
+      - name: Mantener activo este despertador
+        # GitHub desactiva las tareas programadas tras 60 días sin cambios en el
+        # repositorio. Reactivarlo en cada ejecución evita que se apague solo.
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api -X PUT "repos/${{ github.repository }}/actions/workflows/despertador.yml/enable" || true
