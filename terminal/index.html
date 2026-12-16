@@ -494,18 +494,21 @@ async function procesar(code){
 
   if(d.tipo === 'fichaje'){
     if(d.accion === 'entrada'){
-      mostrarRes({ color: 'var(--green)', ico: 'ti-login', tit: 'ENTRADA', nom: d.nombre, gran: fmtH(d.hora),
-        sub: d.baja ? '⚠️ Figura de baja en la app. Avise a secretaría.' : '¡Buena jornada, ' + esc(primerNombre(d.nombre)) + '!', tipo: d.baja ? 'aviso' : 'ok' });
+      const vuelta = (d.tramo || 1) > 1;
+      mostrarRes({ color: 'var(--green)', ico: 'ti-login', tit: vuelta ? 'ENTRADA · VUELTA' : 'ENTRADA', nom: d.nombre, gran: fmtH(d.hora),
+        sub: d.baja ? '⚠️ Figura de baja en la app. Avise a secretaría.'
+           : vuelta ? 'Bienvenido/a de nuevo, ' + esc(primerNombre(d.nombre)) + '. Al terminar, pasa otra vez el llavero.'
+           : '¡Buena jornada, ' + esc(primerNombre(d.nombre)) + '!', tipo: d.baja ? 'aviso' : 'ok' });
     }else if(d.accion === 'salida'){
-      const min = Math.round((new Date(d.hora) - new Date(d.entrada)) / 60000);
+      const min = d.total_min != null ? d.total_min : Math.round((new Date(d.hora) - new Date(d.entrada)) / 60000);
       mostrarRes({ color: 'var(--blue)', ico: 'ti-logout', tit: 'SALIDA', nom: d.nombre, gran: fmtH(d.hora),
-        sub: `Hoy: ${Math.floor(min/60)} h ${String(min%60).padStart(2,'0')} min · ¡Hasta mañana!`, tipo: 'ok' });
+        sub: `Hoy llevas: ${Math.floor(min/60)} h ${String(min%60).padStart(2,'0')} min · ¡Hasta luego!<br>Si vuelves, pasa el llavero al entrar.`, tipo: 'ok' });
     }else if(d.accion === 'ya_dentro'){
       mostrarRes({ color: 'var(--amber)', ico: 'ti-alert-circle', tit: 'YA HABÍAS FICHADO', nom: d.nombre,
         sub: `Entrada registrada a las ${fmtH(d.hora)}.<br>Para la salida, pasa el llavero al terminar.`, tipo: 'aviso' });
     }else{
       mostrarRes({ color: 'var(--amber)', ico: 'ti-alert-circle', tit: 'SALIDA YA FICHADA', nom: d.nombre,
-        sub: `Tu salida de hoy quedó registrada a las ${fmtH(d.hora)}.`, tipo: 'aviso' });
+        sub: `Acabas de fichar la salida a las ${fmtH(d.hora)}.<br>Si vuelves a entrar, pasa el llavero dentro de 2 minutos.`, tipo: 'aviso' });
     }
   }else if(d.tipo === 'llave'){
     if(d.accion === 'devuelta'){

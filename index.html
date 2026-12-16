@@ -5083,9 +5083,10 @@ async function comprobarFichajeYArrancar(){
 
   let fichaje=null, errorBD=false;
   try{
+    // Puede haber varios tramos al día: manda el último
     const {data,error}=await sb.from('limpieza_fichajes')
-      .select('*').eq('trabajador_id',selW.id).eq('fecha',hoy).maybeSingle();
-    if(error) errorBD=true; else fichaje=data;
+      .select('*').eq('trabajador_id',selW.id).eq('fecha',hoy).order('hora_entrada',{ascending:false}).limit(1);
+    if(error) errorBD=true; else fichaje=(data&&data[0])||null;
   }catch(e){ errorBD=true; console.warn('No se pudo comprobar el fichaje',e); }
 
   // Si la tabla no existe o falla la consulta, no bloquear el trabajo
@@ -5109,7 +5110,10 @@ async function comprobarFichajeYArrancar(){
         <i class="ti ti-circle-check" style="font-size:38px;color:var(--green)"></i>
       </div>
       <div style="font-size:18px;font-weight:800;margin-bottom:6px">Ya has fichado la salida</div>
-      <div style="font-size:14px;color:var(--gray);line-height:1.5">Tu jornada de hoy está cerrada.</div>`;
+      <div style="font-size:14px;color:var(--gray);line-height:1.5">Tu trabajo está guardado.<br>Si vuelves a entrar, pasa el llavero en <strong style="color:var(--text)">conserjería</strong> y pulsa el botón.</div>
+      <button onclick="comprobarFichajeYArrancar()" style="width:100%;margin-top:16px;padding:18px;background:var(--blue-m);color:#fff;border:none;border-radius:16px;font-size:17px;font-weight:900;cursor:pointer;display:flex;align-items:center;justify-content:center;gap:10px">
+        <i class="ti ti-refresh" style="font-size:24px"></i> HE VUELTO A FICHAR
+      </button>`;
     return;
   }
 
@@ -5534,6 +5538,21 @@ async function cargarFichajes(){
   renderFichajes();
 }
 
+// Agrupa los tramos (entrada/salida) de cada trabajador y día
+function _diasFichaje(lista){
+  const m={};
+  lista.forEach(f=>{
+    const k=f.trabajador_id+'|'+f.fecha;
+    (m[k]||(m[k]={trabajador_id:f.trabajador_id,fecha:f.fecha,tramos:[],mins:0,abierto:false})).tramos.push(f);
+  });
+  return Object.values(m).map(d=>{
+    d.tramos.sort((a,b)=>new Date(a.hora_entrada)-new Date(b.hora_entrada));
+    d.tramos.forEach(t=>{ const x=_horasFichaje(t); if(x!=null) d.mins+=x; else if(t.hora_entrada) d.abierto=true; });
+    return d;
+  }).sort((a,b)=>b.fecha.localeCompare(a.fecha)||String(a.trabajador_id).localeCompare(String(b.trabajador_id)));
+}
+function _hm(ts){ return ts?new Date(ts).toLocaleTimeString('es',{hour:'2-digit',minute:'2-digit'}):'—'; }
+
 function _horasFichaje(f){
   if(!f.hora_entrada||!f.hora_salida) return null;
   return Math.round((new Date(f.hora_salida)-new Date(f.hora_entrada))/60000);
@@ -5552,12 +5571,11 @@ function renderFichajes(){
   const res=document.getElementById('fi-resumen');
   if(res){
     const porTrab={};
-    lista.forEach(f=>{
-      if(!porTrab[f.trabajador_id]) porTrab[f.trabajador_id]={w:S.workers.find(x=>x.id===f.trabajador_id), dias:0, mins:0, sinCerrar:0};
-      porTrab[f.trabajador_id].dias++;
-      const m=_horasFichaje(f);
-      if(m!=null) porTrab[f.trabajador_id].mins+=m;
-      else if(f.hora_entrada) porTrab[f.trabajador_id].sinCerrar++;
+    _diasFichaje(lista).forEach(d=>{
+      if(!porTrab[d.trabajador_id]) porTrab[d.trabajador_id]={w:S.workers.find(x=>x.id===d.trabajador_id), dias:0, mins:0, sinCerrar:0};
+      porTrab[d.trabajador_id].dias++;
+      porTrab[d.trabajador_id].mins+=d.mins;
+      if(d.abierto) porTrab[d.trabajador_id].sinCerrar++;
     });
     // Una sola franja de totales (antes era una tarjeta por trabajador y
     // parecía un registro repetido del listado de abajo)
@@ -5584,22 +5602,21 @@ function renderFichajes(){
   }
 
   cont.innerHTML=`<div style="font-size:11px;font-weight:800;color:var(--gray);text-transform:uppercase;letter-spacing:.5px;margin-bottom:9px">Detalle por día</div>`
-   + lista.map(f=>{
+   + _diasFichaje(lista).map(f=>{
       const w=S.workers.find(x=>x.id===f.trabajador_id);
-      const ent=f.hora_entrada?new Date(f.hora_entrada).toLocaleTimeString('es',{hour:'2-digit',minute:'2-digit'}):'—';
-      const sal=f.hora_salida?new Date(f.hora_salida).toLocaleTimeString('es',{hour:'2-digit',minute:'2-digit'}):'—';
-      const m=_horasFichaje(f);
-      const abierto=f.hora_entrada&&!f.hora_salida;
+      const tramosTxt=f.tramos.map(t=>`<div>${_hm(t.hora_entrada)} → ${t.hora_salida?_hm(t.hora_salida):'<span style="color:var(--amber)">…</span>'}</div>`).join('');
+      const m=f.mins;
+      const abierto=f.abierto;
       return `<div style="background:#fff;border:1.5px solid ${abierto?'var(--amber)':'var(--gray-b)'};border-radius:10px;padding:11px;margin-bottom:7px">
         <div style="display:flex;align-items:center;gap:9px">
           <div class="av c${w?w.ci:0}" style="width:30px;height:30px;font-size:11px;flex-shrink:0">${w?ini(w.name):'?'}</div>
           <div style="flex:1;min-width:0">
             <div style="font-size:13px;font-weight:800">${w?w.name:'—'}</div>
-            <div style="font-size:11px;color:var(--gray)">${f.fecha.split('-').reverse().join('/')}</div>
+            <div style="font-size:11px;color:var(--gray)">${f.fecha.split('-').reverse().join('/')}${f.tramos.length>1?` · ${f.tramos.length} tramos`:''}</div>
           </div>
           <div style="text-align:right;white-space:nowrap">
-            <div style="font-size:12px;font-weight:700">${ent} → ${sal}</div>
-            <div style="font-size:13px;font-weight:900;color:${abierto?'var(--amber)':'var(--blue-m)'}">${abierto?'Sin cerrar':_fmtMin(m)}</div>
+            <div style="font-size:12px;font-weight:700;line-height:1.45">${tramosTxt}</div>
+            <div style="font-size:13px;font-weight:900;color:${abierto?'var(--amber)':'var(--blue-m)'}">${abierto?(m?_fmtMin(m)+' · sin cerrar':'Sin cerrar'):_fmtMin(m)}</div>
           </div>
         </div>
       </div>`;
@@ -5616,11 +5633,10 @@ function exportarFichajesPDF(){
 
   // Agrupar por trabajador
   const porTrab={};
-  lista.forEach(f=>{
-    if(!porTrab[f.trabajador_id]) porTrab[f.trabajador_id]={w:S.workers.find(x=>x.id===f.trabajador_id), filas:[], mins:0};
-    porTrab[f.trabajador_id].filas.push(f);
-    const m=_horasFichaje(f);
-    if(m!=null) porTrab[f.trabajador_id].mins+=m;
+  _diasFichaje(lista).forEach(d=>{
+    if(!porTrab[d.trabajador_id]) porTrab[d.trabajador_id]={w:S.workers.find(x=>x.id===d.trabajador_id), filas:[], mins:0};
+    porTrab[d.trabajador_id].filas.push(d);
+    porTrab[d.trabajador_id].mins+=d.mins;
   });
 
   const bloques=Object.values(porTrab).filter(t=>t.w).map(t=>{
@@ -5630,14 +5646,17 @@ function exportarFichajesPDF(){
       <table>
         <thead><tr><th>Fecha</th><th>Entrada</th><th>Salida</th><th>Horas</th></tr></thead>
         <tbody>
-          ${t.filas.map(f=>{
-            const m=_horasFichaje(f);
-            return `<tr>
-              <td>${f.fecha.split('-').reverse().join('/')}</td>
-              <td>${f.hora_entrada?new Date(f.hora_entrada).toLocaleTimeString('es',{hour:'2-digit',minute:'2-digit'}):'—'}</td>
-              <td>${f.hora_salida?new Date(f.hora_salida).toLocaleTimeString('es',{hour:'2-digit',minute:'2-digit'}):'—'}</td>
-              <td>${m!=null?_fmtMin(m):'sin cerrar'}</td>
-            </tr>`;
+          ${t.filas.map(d=>{
+            const varios=d.tramos.length>1;
+            return d.tramos.map((f,i)=>{
+              const m=_horasFichaje(f);
+              return `<tr>
+                <td>${i===0?d.fecha.split('-').reverse().join('/'):''}</td>
+                <td>${_hm(f.hora_entrada)}</td>
+                <td>${_hm(f.hora_salida)}</td>
+                <td>${m!=null?_fmtMin(m):'sin cerrar'}</td>
+              </tr>`;
+            }).join('') + (varios?`<tr class="sub"><td colspan="3">Total del día (${d.tramos.length} tramos)</td><td>${_fmtMin(d.mins)}</td></tr>`:'');
           }).join('')}
         </tbody>
       </table>
@@ -5661,6 +5680,7 @@ function exportarFichajesPDF(){
     th{background:#f0f4fa;font-size:10px;font-weight:700;color:#1e3a5f;text-transform:uppercase;padding:6px 10px;text-align:left;border-bottom:1px solid #cdd5e0}
     td{padding:6px 10px;border-bottom:1px solid #e8ecf2}
     tr:last-child td{border-bottom:none}
+    tr.sub td{background:#f0f4fa;font-weight:700;color:#1e3a5f;font-size:11px}
     .firma{display:flex;gap:30px;padding:16px 12px 10px;font-size:10px;color:#666}
     .firma div{flex:1;border-top:1px solid #999;padding-top:4px;text-align:center;margin-top:26px}
     .pie{font-size:9px;color:#888;margin-top:14px;line-height:1.5}

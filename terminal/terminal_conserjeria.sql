@@ -5,6 +5,22 @@
 --  Es idempotente: se puede volver a ejecutar sin romper nada.
 -- =====================================================================
 
+-- 0. Varios tramos de fichaje al día: quitar cualquier restricción
+--    "una fila por trabajador y fecha" en limpieza_fichajes
+do $$
+declare r record;
+begin
+  for r in select conname from pg_constraint
+            where conrelid = 'limpieza_fichajes'::regclass and contype = 'u' loop
+    execute format('alter table limpieza_fichajes drop constraint %I', r.conname);
+  end loop;
+  for r in select i.relname from pg_index x join pg_class i on i.oid = x.indexrelid
+            where x.indrelid = 'limpieza_fichajes'::regclass and x.indisunique and not x.indisprimary loop
+    execute format('drop index if exists %I', r.relname);
+  end loop;
+end $$;
+create index if not exists ix_fichajes_trab_fecha on limpieza_fichajes(trabajador_id, fecha);
+
 -- 1. Llavero de cada trabajador/a de limpieza ---------------------------
 alter table limpieza_trabajadores add column if not exists llavero text;
 create unique index if not exists uq_trabajadores_llavero
@@ -129,6 +145,7 @@ declare
   v_fecha date;
   w record; f record; k record; p record;
   v_frec jsonb;
+  v_min int; v_n int;
 begin
   if not _terminal_ok(p_token) then
     return jsonb_build_object('ok', false, 'error', 'terminal');
@@ -150,19 +167,14 @@ begin
    limit 1;
 
   if found then
+    -- VARIOS TRAMOS AL DÍA: cada pasada alterna entrada / salida.
+    -- ¿Tiene un tramo abierto hoy (entrada sin salida)?
     select * into f from limpieza_fichajes
-     where trabajador_id = w.id and fecha = v_fecha
-     order by hora_entrada asc limit 1;
+     where trabajador_id = w.id and fecha = v_fecha and hora_salida is null
+     order by hora_entrada desc limit 1;
 
-    if not found then
-      insert into limpieza_fichajes(trabajador_id, fecha, hora_entrada, dispositivo)
-      values (w.id, v_fecha, v_now, case when v_offline then 'TERMINAL-SINRED' else 'TERMINAL' end);
-      return jsonb_build_object('ok', true, 'tipo', 'fichaje', 'accion', 'entrada',
-                                'nombre', w.nombre, 'hora', v_now, 'baja', coalesce(w.baja,false));
-    end if;
-
-    if f.hora_salida is null then
-      -- Pasó el llavero dos veces seguidas: no cerrar la jornada por error
+    if found then
+      -- Pasó el llavero dos veces seguidas: no cerrar el tramo por error
       if v_now - f.hora_entrada < interval '10 minutes' then
         return jsonb_build_object('ok', true, 'tipo', 'fichaje', 'accion', 'ya_dentro',
                                   'nombre', w.nombre, 'hora', f.hora_entrada);
@@ -170,12 +182,33 @@ begin
       update limpieza_fichajes set hora_salida = v_now where id = f.id;
       update limpieza_jornadas set hora_fin = v_now
        where trabajador_id = w.id and fecha = v_fecha and hora_fin is null;
+      select coalesce(round(sum(extract(epoch from (hora_salida - hora_entrada)) / 60)), 0)::int, count(*)
+        into v_min, v_n
+        from limpieza_fichajes
+       where trabajador_id = w.id and fecha = v_fecha and hora_salida is not null;
       return jsonb_build_object('ok', true, 'tipo', 'fichaje', 'accion', 'salida',
-                                'nombre', w.nombre, 'hora', v_now, 'entrada', f.hora_entrada);
+                                'nombre', w.nombre, 'hora', v_now, 'entrada', f.hora_entrada,
+                                'total_min', v_min, 'tramos', v_n);
     end if;
 
-    return jsonb_build_object('ok', true, 'tipo', 'fichaje', 'accion', 'repetido',
-                              'nombre', w.nombre, 'hora', f.hora_salida);
+    -- Sin tramo abierto. ¿Acaba de fichar la salida? (doble pasada sin querer)
+    select * into f from limpieza_fichajes
+     where trabajador_id = w.id and fecha = v_fecha and hora_salida is not null
+     order by hora_salida desc limit 1;
+    if found and v_now >= f.hora_salida and v_now - f.hora_salida < interval '2 minutes' then
+      return jsonb_build_object('ok', true, 'tipo', 'fichaje', 'accion', 'repetido',
+                                'nombre', w.nombre, 'hora', f.hora_salida);
+    end if;
+
+    -- Nueva entrada (primer tramo del día o vuelta al trabajo)
+    insert into limpieza_fichajes(trabajador_id, fecha, hora_entrada, dispositivo)
+    values (w.id, v_fecha, v_now, case when v_offline then 'TERMINAL-SINRED' else 'TERMINAL' end);
+    select count(*) into v_n from limpieza_fichajes where trabajador_id = w.id and fecha = v_fecha;
+    -- Si vuelve tras una salida, su jornada en la app se reabre
+    update limpieza_jornadas set hora_fin = null where trabajador_id = w.id and fecha = v_fecha;
+    return jsonb_build_object('ok', true, 'tipo', 'fichaje', 'accion', 'entrada',
+                              'nombre', w.nombre, 'hora', v_now, 'baja', coalesce(w.baja,false),
+                              'tramo', v_n);
   end if;
 
   -- ¿Es el llavero de una LLAVE?
@@ -264,11 +297,12 @@ begin
       select jsonb_agg(llavero) from limpieza_llaves where activa and llavero is not null), '[]'),
     'personal', coalesce((
       select jsonb_agg(jsonb_build_object('nombre', t.nombre,
-               'entrada', f.hora_entrada, 'salida', f.hora_salida) order by t.nombre)
+               'entrada', f.entrada, 'salida', f.salida) order by t.nombre)
         from limpieza_trabajadores t
-        left join lateral (select hora_entrada, hora_salida from limpieza_fichajes
-                            where trabajador_id = t.id and fecha = v_fecha
-                            order by hora_entrada limit 1) f on true
+        left join lateral (select min(hora_entrada) entrada,
+                                  case when bool_or(hora_salida is null) then null else max(hora_salida) end salida
+                             from limpieza_fichajes
+                            where trabajador_id = t.id and fecha = v_fecha) f on true
        where t.activo is not false and coalesce(t.baja,false) = false and t.llavero is not null), '[]')
   );
 end $$;
