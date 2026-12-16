@@ -182,7 +182,7 @@ header .fecha{font-size:15px;opacity:.8;text-align:right;text-transform:capitali
     <i class="ti ti-building-community" style="font-size:40px"></i>
     <div>
       <div class="tit">IES GREGORIO PRIETO · CONSERJERÍA</div>
-      <div class="sub">Fichaje del personal de limpieza</div>
+      <div class="sub">Fichaje del personal no docente</div>
     </div>
     <div class="esp"></div>
     <button id="btn-llaves" onclick="abrirLlaves()"><i class="ti ti-key"></i>Llaves prestadas <span id="n-fuera">0</span></button>
@@ -200,7 +200,7 @@ header .fecha{font-size:15px;opacity:.8;text-align:right;text-transform:capitali
       <p>para fichar la entrada o la salida</p>
       <p class="privado"><i class="ti ti-lock"></i> Solo usted ve su fichaje, durante unos segundos</p>
       <div class="leyenda">
-        <span><i class="ti ti-clock-hour-8"></i>Personal de limpieza</span>
+        <span><i class="ti ti-clock-hour-8"></i>Limpieza · Conserjería · Administración</span>
       </div>
     </div>
 
@@ -262,7 +262,7 @@ header .fecha{font-size:15px;opacity:.8;text-align:right;text-transform:capitali
     <button class="btn btn-g" onclick="cerrarAdmin()"><i class="ti ti-arrow-back-up"></i>Volver al terminal</button>
   </div>
   <div class="tabs" id="ad-tabs">
-    <button class="tab on" data-t="personal"><i class="ti ti-users"></i>Personal de limpieza</button>
+    <button class="tab on" data-t="personal"><i class="ti ti-users"></i>Personal</button>
     <button class="tab" data-t="llaves"><i class="ti ti-key"></i>Llaves</button>
     <button class="tab" data-t="profesores"><i class="ti ti-school"></i>Profesores</button>
     <button class="tab" data-t="historial"><i class="ti ti-history"></i>Historial</button>
@@ -787,6 +787,7 @@ document.querySelectorAll('#ad-tabs .tab').forEach(b => b.onclick = () => {
   adminTab = b.dataset.t; pintarAdmin();
 });
 
+const CATS = { limpieza: 'Limpieza', conserjeria: 'Conserjería', administracion: 'Administración', otros: 'Otro personal' };
 function pintarAdmin(){
   if(!AD) return;
   const c = $('ad-cuerpo');
@@ -794,17 +795,17 @@ function pintarAdmin(){
 
   if(adminTab === 'personal'){
     const sin = AD.trabajadores.filter(t => !t.llavero).length;
-    c.innerHTML = `<div class="ayuda"><i class="ti ti-info-circle"></i> Elija el <b>sector</b> de cada persona en el desplegable (se guarda solo). Después pulse <b>Asignar llavero</b> y acerque el llavero al lector. El llavero queda ligado a esa persona; si se pierde, asigne uno nuevo y el anterior deja de valer.
+    c.innerHTML = `<div class="ayuda"><i class="ti ti-info-circle"></i> Las personas se añaden y se quitan en la app de gestión (Personal → Plantilla). Aquí pulse <b>Asignar llavero</b> y acerque el llavero al lector. El llavero queda ligado a esa persona; si se pierde, asigne uno nuevo y el anterior deja de valer.
       ${sin ? `<br><b>${sin}</b> persona${sin > 1 ? 's' : ''} sin llavero todavía.` : ''}</div>
       <table class="tabla"><tr><th>Nombre</th><th>Sector</th><th>Llavero</th><th></th></tr>
-      ${AD.trabajadores.map(t => `<tr><td><b>${esc(t.nombre)}</b> ${t.baja ? '<span class="tag tag-am">De baja</span>' : ''}</td>
-        <td><select class="sel-sec ${t.sector_id ? '' : 'vacio-sec'}" onchange="asignarSector('${t.id}', this)">
+      ${Object.entries(CATS).map(([c, cn]) => { const g = AD.trabajadores.filter(t => (t.categoria || 'limpieza') === c); return !g.length ? '' : `<tr><td colspan="4" style="background:#eef3fa;font-weight:800;color:var(--blue)">${cn} (${g.length})</td></tr>` + g.map(t => `<tr><td><b>${esc(t.nombre)}</b> ${t.baja ? '<span class="tag tag-am">De baja</span>' : ''}</td>
+        <td>${c !== 'limpieza' ? '<span style="color:var(--gray)">—</span>' : `<select class="sel-sec ${t.sector_id ? '' : 'vacio-sec'}" onchange="asignarSector('${t.id}', this)">
           <option value="">— Sin sector —</option>
           ${(AD.sectores || []).map(s => `<option value="${s.id}" ${s.id === t.sector_id ? 'selected' : ''}>${esc(s.nombre)}</option>`).join('')}
-        </select></td>
+        </select>`}</td>
         <td>${tagLl(t.llavero)}</td>
         <td class="acc"><button class="btn btn-p btn-sm" onclick="pedirLlavero('trabajador','${t.id}')"><i class="ti ti-nfc"></i>${t.llavero ? 'Cambiar' : 'Asignar'} llavero</button>
-        ${t.llavero ? `<button class="btn btn-r btn-sm" onclick="quitarLlavero('trabajador','${t.id}')">Quitar</button>` : ''}</td></tr>`).join('')}
+        ${t.llavero ? `<button class="btn btn-r btn-sm" onclick="quitarLlavero('trabajador','${t.id}')">Quitar</button>` : ''}</td></tr>`).join(''); }).join('')}
       </table>`;
   }
 

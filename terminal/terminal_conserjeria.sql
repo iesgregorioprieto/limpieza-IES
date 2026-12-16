@@ -26,6 +26,14 @@ alter table limpieza_trabajadores add column if not exists llavero text;
 create unique index if not exists uq_trabajadores_llavero
   on limpieza_trabajadores(llavero) where llavero is not null;
 
+-- 1b. Puesto de cada persona: limpieza, conserjería, administración u otros
+alter table limpieza_trabajadores add column if not exists categoria text not null default 'limpieza';
+alter table limpieza_trabajadores drop constraint if exists limpieza_trabajadores_categoria_ok;
+alter table limpieza_trabajadores add constraint limpieza_trabajadores_categoria_ok
+  check (categoria in ('limpieza','conserjeria','administracion','otros'));
+grant select (categoria), insert (categoria), update (categoria)
+  on limpieza_trabajadores to anon, authenticated;
+
 -- 2. Profesores (solo nombre, para elegir quién se lleva la llave) ------
 create table if not exists limpieza_profesores (
   id         uuid primary key default gen_random_uuid(),
@@ -354,9 +362,8 @@ begin
     return jsonb_build_object('ok', true,
       'trabajadores', coalesce((select jsonb_agg(jsonb_build_object('id', t.id, 'nombre', t.nombre,
                          'llavero', t.llavero, 'baja', coalesce(t.baja,false),
-                         'sector_id', (select r.sector_id from limpieza_rotaciones r
-                                        where r.trabajador_id = t.id and r.periodo_num = _terminal_periodo()
-                                        limit 1)) order by t.nombre)
+                         'categoria', t.categoria,
+                         'sector_id', t.sector_id) order by t.nombre)
                         from limpieza_trabajadores t where t.activo is not false), '[]'),
       'sectores', coalesce((select jsonb_agg(jsonb_build_object('id', id, 'nombre', nombre) order by orden, nombre)
                         from limpieza_sectores where activo is not false), '[]'),
@@ -409,6 +416,8 @@ begin
     v_id  := (p_datos->>'id')::uuid;
     v_sec := nullif(p_datos->>'sector_id','')::uuid;
     if v_id is null then return jsonb_build_object('ok', false, 'error', 'datos'); end if;
+    -- El sector que manda es el de la ficha (el mismo que se ve en la app de gestión)
+    update limpieza_trabajadores set sector_id = v_sec where id = v_id;
     v_per := _terminal_periodo();
     if v_per is null then
       -- Aún no hay reparto: se crea un periodo único para todo el curso y se deja la rotación pausada

@@ -436,7 +436,8 @@ html,body{height:100%;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sa
       <!-- PLANTILLA -->
       <div class="sp-panel" id="spp-plantilla">
         <div id="adm-wlist"></div>
-        <button class="a-add" onclick="addWorker()"><i class="ti ti-plus"></i> Añadir trabajador</button>
+        <div id="adm-wadd" style="display:flex;flex-wrap:wrap;gap:8px"></div>
+        <div id="adm-wexs"></div>
       </div>
 
       <!-- BAJAS -->
@@ -512,7 +513,10 @@ html,body{height:100%;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sa
       <div class="sp-panel" id="spp-fichajes" style="display:none">
         <div style="display:flex;gap:7px;margin-bottom:12px;flex-wrap:wrap">
           <input type="month" id="fi-mes" class="ai" style="flex:1;min-width:130px" onchange="cargarFichajes()">
-          <select id="fi-trab" class="asel" onchange="renderFichajes()" style="flex:1;min-width:140px;width:auto">
+          <select id="fi-cat" class="asel" onchange="document.getElementById('fi-trab').value='';renderFichajes()" style="flex:1;min-width:140px;width:auto">
+            <option value="">Todos los puestos</option>
+          </select>
+          <select id="fi-trab" class="asel" onchange="if(this.value)document.getElementById('fi-cat').value='';renderFichajes()" style="flex:1;min-width:140px;width:auto">
             <option value="">Todos</option>
           </select>
         </div>
@@ -1030,6 +1034,10 @@ async function initApp(){
     // Cargar trabajadores
     const {data:ws} = await sb.from('limpieza_trabajadores').select('id,nombre,grupo,color_idx,baja,baja_desde,es_sustituto,sustituye_a').eq('activo',true).order('nombre');
     if(ws) S.workers = ws.map(w=>({id:w.id,name:w.nombre,group:w.grupo,ci:w.color_idx||0,baja:w.baja||false,essustituto:w.es_sustituto||false,sustituye_a:w.sustituye_a||null,bajaDesde:w.baja_desde||null}));
+
+    // Conserjería, administración y otros: fichan, pero no limpian sectores.
+    // Se guardan aparte (S.otros) para que no salgan en sectores, rotación ni premios.
+    await cargarCategorias();
 
     // Cargar sectores con dependencias
     const {data:secs} = await sb.from('limpieza_sectores').select('*, limpieza_dependencias(*)').eq('activo',true).order('orden');
@@ -2761,6 +2769,7 @@ function openAdmin(){
   renderCalendario();
   subPersonal('plantilla');
   document.getElementById('adm-ov').style.display='flex';
+  cargarExs().then(renderAdmWorkers);
 }
 
 function closeAdmin(){
@@ -2980,40 +2989,112 @@ function toggleWorkerDetail(id){
 }
 
 // ============ ADMIN: PERSONAL ============
+// S.workers = personal de LIMPIEZA (sectores, rotación, premios, móvil)
+// S.otros   = conserjes, administrativos y otros (solo fichaje, bajas, ausencias y DLD)
+// S.exs     = quienes ya no están: se conservan por sus fichajes
+const CATS={
+  limpieza:      {l:'Limpieza',       uno:'trabajador/a de limpieza', i:'🧹'},
+  conserjeria:   {l:'Conserjería',    uno:'conserje',                 i:'🔑'},
+  administracion:{l:'Administración', uno:'administrativo/a',         i:'🗂️'},
+  otros:         {l:'Otro personal',  uno:'otra persona',             i:'👤'}
+};
+const catDe=w=>CATS[w?.cat]?w.cat:'limpieza';
+const _escN=t=>String(t??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+function personal(){
+  return [...S.workers,...(S.otros||[])].sort((a,b)=>a.name.localeCompare(b.name,'es',{numeric:true}));
+}
+function buscaP(id){
+  return S.workers.find(x=>x.id===id)||(S.otros||[]).find(x=>x.id===id)||(S.exs||[]).find(x=>x.id===id);
+}
+function _filaAPersona(r){
+  return {id:r.id,name:r.nombre,group:r.grupo||'A',ci:r.color_idx||0,baja:r.baja||false,
+    bajaDesde:r.baja_desde||null,essustituto:false,sustituye_a:null,sid:null,cat:r.categoria||'limpieza'};
+}
+// Si aún no se ha ejecutado personal_no_docente.sql, S.catOk=false y todo sigue como antes
+async function cargarCategorias(){
+  S.catOk=false; S.otros=[];
+  try{
+    const {data,error}=await sb.from('limpieza_trabajadores')
+      .select('id,nombre,grupo,color_idx,baja,baja_desde,categoria').eq('activo',true).neq('categoria','limpieza');
+    if(error||!data) return;
+    S.catOk=true;
+    S.otros=data.map(_filaAPersona);
+    const ids=new Set(S.otros.map(o=>o.id));
+    S.workers=S.workers.filter(w=>!ids.has(w.id));
+  }catch(_){}
+}
+async function cargarExs(){
+  try{
+    const {data,error}=await sb.from('limpieza_trabajadores')
+      .select('id,nombre,grupo,color_idx,baja,baja_desde'+(S.catOk?',categoria':'')).eq('activo',false).order('nombre');
+    if(!error&&data) S.exs=data.map(_filaAPersona);
+  }catch(_){}
+}
+// Rellena un desplegable con el personal, conservando lo elegido
+function _opcionesPersonal(sel,primera,conExs){
+  if(!sel) return;
+  const antes=sel.value;
+  const op=w=>`<option value="${w.id}">${_escN(w.name)}</option>`;
+  let h=primera?`<option value="">${primera}</option>`:'';
+  const todos=personal();
+  Object.keys(CATS).forEach(c=>{
+    const g=todos.filter(w=>catDe(w)===c);
+    if(g.length) h+=`<optgroup label="${CATS[c].l}">${g.map(op).join('')}</optgroup>`;
+  });
+  if(conExs&&S.exs?.length) h+=`<optgroup label="Ya no están">${S.exs.map(op).join('')}</optgroup>`;
+  sel.innerHTML=h;
+  if([...sel.options].some(o=>o.value===antes)) sel.value=antes;
+}
+
+let plCat='';        // filtro de la plantilla ('' = todos)
+let verExs=false;
 function renderAdmWorkers(){
   const list=document.getElementById('adm-wlist');
-  if(!S.workers.length){
-    list.innerHTML='<div style="text-align:center;padding:20px;color:var(--gray);font-size:13px">No hay trabajadores. Añade el primero abajo.</div>';
-    return;
-  }
-  // Separar activos y de baja
-  const activos=S.workers.filter(w=>!w.baja&&!w.essustituto);
-  const sustitutos=S.workers.filter(w=>w.essustituto);
-  const bajas=S.workers.filter(w=>w.baja&&!w.essustituto);
+  const todos=personal();
+  const bot=document.getElementById('adm-wadd');
+  if(bot) bot.innerHTML=(S.catOk?Object.keys(CATS):['limpieza']).map(c=>
+    `<button class="a-add" style="flex:1 1 200px;margin:0" onclick="addWorker('${c}')"><i class="ti ti-plus"></i> Añadir ${CATS[c].uno}</button>`).join('');
 
   let html='';
+  if(!S.catOk) html+=`<div style="background:var(--amber-l);border:1.5px solid var(--amber);border-radius:10px;padding:12px;margin-bottom:12px;font-size:13px;font-weight:700;color:#92600a">⚠️ Para añadir conserjes y administrativos falta ejecutar <strong>personal_no_docente.sql</strong> en Supabase.</div>`;
+  else html+=`<div style="display:flex;flex-wrap:wrap;gap:7px;margin-bottom:14px">
+    ${['',...Object.keys(CATS)].map(c=>{
+      const n=c?todos.filter(w=>catDe(w)===c).length:todos.length;
+      return `<button class="sptab ${plCat===c?'on':''}" onclick="plCat='${c}';renderAdmWorkers()">${c?CATS[c].i+' '+CATS[c].l:'👥 Todos'} (${n})</button>`;}).join('')}
+  </div>`;
 
-  if(activos.length){
-    html+=`<div style="font-size:11px;font-weight:800;color:var(--gray);text-transform:uppercase;letter-spacing:.5px;margin-bottom:8px">👷 Personal activo (${activos.length})</div>`;
-    html+=activos.map(w=>_renderWorkerCard(w)).join('');
-  }
-
-  if(sustitutos.length){
-    html+=`<div style="font-size:11px;font-weight:800;color:var(--amber);text-transform:uppercase;letter-spacing:.5px;margin:14px 0 8px">🔄 Sustitutos en activo (${sustitutos.length})</div>`;
-    html+=sustitutos.map(w=>_renderWorkerCard(w)).join('');
-  }
-
-  if(bajas.length){
-    html+=`<div style="font-size:11px;font-weight:800;color:var(--red);text-transform:uppercase;letter-spacing:.5px;margin:14px 0 8px">🤒 De baja (${bajas.length})</div>`;
-    html+=bajas.map(w=>_renderWorkerCard(w)).join('');
-  }
-
+  const tit=(t,col)=>`<div style="font-size:11px;font-weight:800;color:${col};text-transform:uppercase;letter-spacing:.5px;margin:14px 0 8px">${t}</div>`;
+  let hay=0;
+  Object.keys(CATS).filter(c=>!plCat||plCat===c).forEach(c=>{
+    const g=todos.filter(w=>catDe(w)===c); hay+=g.length;
+    const activos=g.filter(w=>!w.baja&&!w.essustituto);
+    const sust=g.filter(w=>w.essustituto);
+    const bajas=g.filter(w=>w.baja&&!w.essustituto);
+    if(activos.length) html+=tit(`${CATS[c].i} ${CATS[c].l} (${activos.length})`,'var(--gray)')+activos.map(_renderWorkerCard).join('');
+    if(sust.length)    html+=tit(`🔄 ${CATS[c].l} · sustitutos en activo (${sust.length})`,'var(--amber)')+sust.map(_renderWorkerCard).join('');
+    if(bajas.length)   html+=tit(`🤒 ${CATS[c].l} · de baja (${bajas.length})`,'var(--red)')+bajas.map(_renderWorkerCard).join('');
+  });
+  if(!hay) html+='<div style="text-align:center;padding:20px;color:var(--gray);font-size:13px">No hay nadie aquí todavía. Añádelo con los botones de abajo.</div>';
   list.innerHTML=html;
+
+  // Quienes ya no están (sus fichajes se conservan)
+  const ex=document.getElementById('adm-wexs');
+  if(ex){
+    const l=(S.exs||[]).filter(w=>!plCat||catDe(w)===plCat);
+    ex.innerHTML=!l.length?'':`
+      <button onclick="verExs=!verExs;renderAdmWorkers()" style="width:100%;margin-top:16px;padding:12px;background:var(--gray-l);border:1.5px solid var(--gray-b);border-radius:12px;font-size:13px;font-weight:800;color:var(--gray);cursor:pointer">
+        ${verExs?'▾':'▸'} Ya no están en el centro (${l.length})</button>
+      ${verExs?l.map(w=>`<div style="display:flex;align-items:center;gap:10px;padding:10px 12px;border-bottom:1px solid var(--gray-b)">
+        <div style="flex:1;font-size:14px;font-weight:700;color:var(--gray)">${_escN(w.name)} <span style="font-size:11px;font-weight:600">· ${CATS[catDe(w)].l}</span></div>
+        <button onclick="recuperarWorker('${w.id}')" style="padding:8px 14px;background:var(--green-l);color:var(--green);border:1.5px solid var(--green);border-radius:10px;font-size:13px;font-weight:800;cursor:pointer">Recuperar</button>
+      </div>`).join(''):''}`;
+  }
 }
 
 function _renderWorkerCard(w){
   const esBaja=w.baja&&!w.essustituto;
   const esSust=w.essustituto;
+  const limpia=catDe(w)==='limpieza';
   const borderColor=esBaja?'var(--red)':esSust?'var(--amber)':'var(--gray-b)';
   const bgColor=esBaja?'#fff5f5':esSust?'#fffbeb':'var(--gray-l)';
 
@@ -3030,19 +3111,24 @@ function _renderWorkerCard(w){
     ${sustDe}
     <div style="display:flex;align-items:center;gap:8px;margin-bottom:${esBaja?'6':'10'}px">
       <div class="av c${w.ci}" style="width:38px;height:38px;font-size:13px;flex-shrink:0;opacity:${esBaja?'.5':'1'}">${ini(w.name)}</div>
-      <input class="ai" value="${w.name}" style="font-weight:700" onchange="updWorkerName('${w.id}',this.value)">
-      <select class="asel" onchange="updWorkerGroup('${w.id}',this.value)" title="Grupo">
+      <input class="ai" value="${_escN(w.name)}" style="font-weight:700" onchange="updWorkerName('${w.id}',this.value)">
+      ${limpia?`<select class="asel" onchange="updWorkerGroup('${w.id}',this.value)" title="Grupo">
         <option ${w.group==='A'?'selected':''}>A</option>
         <option ${w.group==='B'?'selected':''}>B</option>
       </select>
-      <button class="a-del" onclick="resetPinTrabajador('${w.id}')" style="background:var(--amber-l);color:var(--amber)" title="Resetear PIN"><i class="ti ti-key"></i></button>
+      <button class="a-del" onclick="resetPinTrabajador('${w.id}')" style="background:var(--amber-l);color:var(--amber)" title="Borrar su PIN del móvil"><i class="ti ti-key"></i></button>`:''}
       ${esBaja
         ? `<button class="a-del" style="background:var(--green-l);color:var(--green)" title="Reincorporar" onclick="reincorporarTrabajador('${w.id}')"><i class="ti ti-user-check"></i></button>`
         : `<button class="a-del" style="background:#fff5f5;color:var(--red);border:1px solid var(--red)" title="Dar de baja" onclick="darDeBaja('${w.id}')"><i class="ti ti-user-off"></i></button>`
       }
-      <button class="a-del" onclick="removeWorker('${w.id}')" title="Eliminar definitivamente"><i class="ti ti-trash"></i></button>
+      <button class="a-del" onclick="removeWorker('${w.id}')" title="Quitar: ya no está en el centro"><i class="ti ti-trash"></i></button>
     </div>
-    ${S.sectorFijoOk?(()=>{
+    ${S.catOk?`<div style="display:flex;align-items:center;gap:8px;margin-bottom:8px">
+      <span style="font-size:12px;font-weight:800;color:var(--gray);white-space:nowrap"><i class="ti ti-briefcase"></i> Puesto</span>
+      <select class="asel" style="flex:1;font-weight:700" onchange="updWorkerCat('${w.id}',this.value)">
+        ${Object.keys(CATS).map(c=>`<option value="${c}" ${catDe(w)===c?'selected':''}>${CATS[c].l}</option>`).join('')}
+      </select></div>`:''}
+    ${limpia&&S.sectorFijoOk?(()=>{
       const sinSec=!w.sid;
       return `<div style="display:flex;align-items:center;gap:8px;margin-bottom:8px">
         <span style="font-size:12px;font-weight:800;color:${sinSec?'var(--red)':'var(--blue-m)'};white-space:nowrap"><i class="ti ti-map-pin"></i> Sector</span>
@@ -3051,7 +3137,7 @@ function _renderWorkerCard(w){
           ${S.sectors.map(sc=>`<option value="${sc.id}" ${w.sid===sc.id?'selected':''}>${sc.name} · Grupo ${sc.group}</option>`).join('')}
         </select>
       </div>`;})():''}
-    ${!esBaja?`<div style="font-size:11px;color:var(--gray);font-style:italic">El propio trabajador elige su color desde sus ajustes.</div>`:''}
+    ${limpia&&!esBaja?`<div style="font-size:11px;color:var(--gray);font-style:italic">El propio trabajador elige su color desde sus ajustes.</div>`:''}
   </div>`;
 }
 
@@ -3080,18 +3166,56 @@ async function _copiarSectorFijo(sustId, secId){
   const w=S.workers.find(x=>x.id===sustId); if(w) w.sid=secId;
 }
 
-async function addWorker(){
-  const {data,error}=await sb.from('limpieza_trabajadores').insert({
-    nombre:'Nuevo trabajador', grupo:'A', color_idx:S.workers.length%18, baja:false
-  }).select().single();
-  if(!error){
-    S.workers.push({id:data.id,name:data.nombre,group:data.grupo,ci:data.color_idx||0,baja:false});
-    renderAdmWorkers(); renderWorkers(); toast('Trabajador añadido ✓');
-  } else { console.error(error); toast('Error al añadir'); }
+async function addWorker(cat='limpieza'){
+  const nombre=(prompt(`Nombre y apellidos (${CATS[cat].l}):`)||'').trim().replace(/\s+/g,' ');
+  if(!nombre) return;
+  const igual=l=>(l||[]).find(w=>w.name.trim().toLowerCase()===nombre.toLowerCase());
+  if(igual(personal())){ toast('Ya hay alguien con ese nombre en la plantilla',true); return; }
+  const antes=igual(S.exs);
+  if(antes&&confirm(`${antes.name} ya estuvo en el centro.\n\nAceptar: recuperar su ficha, con sus fichajes de entonces.\nCancelar: crear una ficha nueva.`)) return recuperarWorker(antes.id);
+  const fila={nombre, grupo:'A', color_idx:personal().length%18, baja:false};
+  if(S.catOk) fila.categoria=cat;
+  const {data,error}=await sb.from('limpieza_trabajadores').insert(fila).select('id,nombre,grupo,color_idx').single();
+  if(error){ console.error(error); toast('Error al añadir',true); return; }
+  const w=_filaAPersona({...data,categoria:cat});
+  (cat==='limpieza'?S.workers:S.otros).push(w);
+  if(plCat&&plCat!==cat) plCat=cat;
+  renderAdmWorkers(); renderWorkers(); toast(`${nombre} añadido ✓ Asígnale llavero en el terminal`);
+}
+
+// Cambia de puesto. Al salir de limpieza pierde el sector.
+async function updWorkerCat(id,cat){
+  const w=buscaP(id); if(!w||catDe(w)===cat) return;
+  const sust=S.workers.find(x=>x.essustituto&&x.sustituye_a===id);
+  if(w.essustituto||sust){
+    toast('Cierra antes la sustitución: reincorpora al titular en Bajas',true); renderAdmWorkers(); return;
+  }
+  if(w.sid&&!confirm(`${w.name} dejará de tener sector de limpieza.\n\n¿Pasar a ${CATS[cat].l}?`)){ renderAdmWorkers(); return; }
+  const cambios={categoria:cat};
+  if(S.sectorFijoOk&&cat!=='limpieza') cambios.sector_id=null;
+  const {error}=await sb.from('limpieza_trabajadores').update(cambios).eq('id',id);
+  if(error){ console.error(error); toast('No se pudo cambiar el puesto',true); renderAdmWorkers(); return; }
+  S.workers=S.workers.filter(x=>x.id!==id); S.otros=S.otros.filter(x=>x.id!==id);
+  w.cat=cat; w.sid=null;
+  (cat==='limpieza'?S.workers:S.otros).push(w);
+  renderAdmWorkers(); renderWorkers(); toast(`${w.name} → ${CATS[cat].l} ✓`);
+}
+
+// Vuelve alguien que ya había estado
+async function recuperarWorker(id){
+  const w=(S.exs||[]).find(x=>x.id===id); if(!w) return;
+  const cambios={activo:true,baja:false,baja_desde:null,es_sustituto:false,sustituye_a:null};
+  if(S.sectorFijoOk) cambios.sector_id=null;
+  const {error}=await sb.from('limpieza_trabajadores').update(cambios).eq('id',id);
+  if(error){ console.error(error); toast('No se pudo recuperar',true); return; }
+  S.exs=S.exs.filter(x=>x.id!==id);
+  w.baja=false; w.bajaDesde=null; w.sid=null;
+  (catDe(w)==='limpieza'?S.workers:S.otros).push(w);
+  renderAdmWorkers(); renderWorkers(); toast(`${w.name} vuelve a la plantilla ✓ Revisa su llavero`);
 }
 
 async function updWorkerName(id,val){
-  const w=S.workers.find(x=>x.id===id); if(!w)return;
+  const w=buscaP(id); if(!w)return;
   w.name=val;
   const {error}=await sb.from('limpieza_trabajadores').update({nombre:val}).eq('id',id);
   if(error){ console.error(error); toast('No se pudo guardar el nombre',true); return; }
@@ -3113,16 +3237,19 @@ async function updWorkerColor(id,ci){
 }
 
 async function removeWorker(id){
-  if(!confirm('¿Eliminar trabajador definitivamente?'))return;
+  const w=buscaP(id); if(!w) return;
+  if(!confirm(`¿${w.name} ya no está en el centro?\n\nSaldrá de la plantilla y su llavero dejará de valer. Sus fichajes se conservan.`)) return;
   const {error}=await sb.from('limpieza_trabajadores').update({activo:false}).eq('id',id);
-  if(error){ console.error(error); toast('No se pudo eliminar',true); return; }
+  if(error){ console.error(error); toast('No se pudo quitar',true); return; }
   S.workers=S.workers.filter(x=>x.id!==id);
-  renderAdmWorkers(); renderWorkers(); toast('Trabajador eliminado ✓');
+  S.otros=(S.otros||[]).filter(x=>x.id!==id);
+  await cargarExs();
+  renderAdmWorkers(); renderWorkers(); toast(`${w.name} ya no está en la plantilla ✓`);
 }
 
 // ── DAR DE BAJA ──────────────────────────────────────────────
 async function darDeBaja(id){
-  const w=S.workers.find(x=>x.id===id); if(!w) return;
+  const w=buscaP(id); if(!w) return;
 
   // Pedir la fecha de inicio de la baja
   const hoy=new Date().toISOString().split('T')[0];
@@ -3148,7 +3275,7 @@ async function darDeBaja(id){
   renderAdmWorkers(); renderWorkers();
   toast(`🤒 ${w.name.split(' ')[0]} de baja desde el ${fechaIni.split('-').reverse().join('/')}`);
 
-  mostrarModalSustituto(w, getSectorForWorker(w));
+  if(catDe(w)==='limpieza') mostrarModalSustituto(w, getSectorForWorker(w));
 }
 
 // Abre el modal a partir del id (evita meter objetos dentro del onclick)
@@ -3355,7 +3482,7 @@ async function crearSustituto(bajadId){
 
 // ── REINCORPORAR ─────────────────────────────────────────────
 async function reincorporarTrabajador(id){
-  const w=S.workers.find(x=>x.id===id); if(!w) return;
+  const w=buscaP(id); if(!w) return;
 
   // Buscar si hay sustituto activo para este trabajador
   const sust=S.workers.find(x=>x.sustituye_a===id&&x.essustituto);
@@ -3435,7 +3562,7 @@ async function _reincorporarDirecto(w){
     }
   }catch(e){ console.warn('No se pudo cerrar la ausencia',e); }
 
-  renderAdmWorkers(); renderWorkers();
+  renderAdmWorkers(); renderAdmBajas(); renderWorkers();
   toast(`✓ ${w.name.split(' ')[0]} reincorporado el ${fechaFin.split('-').reverse().join('/')}`);
 }
 
@@ -4032,10 +4159,10 @@ function openQR(did, sname, dname){
 // ============ ADMIN: BAJAS ============
 function renderAdmBajas(){
   const list=document.getElementById('adm-blist');
-  const bajas=S.workers.filter(w=>w.baja&&!w.essustituto);
+  const bajas=personal().filter(w=>w.baja&&!w.essustituto);
   const sustitutos=S.workers.filter(w=>w.essustituto);
 
-  if(!S.workers.length){
+  if(!personal().length){
     list.innerHTML='<div style="text-align:center;padding:20px;color:var(--gray);font-size:13px">Sin trabajadores</div>';
     return;
   }
@@ -4054,12 +4181,12 @@ function renderAdmBajas(){
         <div class="av c${w.ci}" style="width:42px;height:42px;font-size:14px;flex-shrink:0;opacity:.5">${ini(w.name)}</div>
         <div style="flex:1">
           <div style="font-size:15px;font-weight:800">${w.name}</div>
-          <div style="font-size:12px;color:var(--gray)">Grupo ${w.group} · ${sec?sec.name:'Sin sector'}</div>
+          <div style="font-size:12px;color:var(--gray)">${catDe(w)!=='limpieza'?CATS[catDe(w)].l:`Grupo ${w.group} · ${sec?sec.name:'Sin sector'}`}</div>
           ${w.bajaDesde?`<div style="font-size:11px;color:var(--red);font-weight:700;margin-top:2px">Desde el ${w.bajaDesde.split('-').reverse().join('/')} · ${Math.max(1,Math.round((new Date()-new Date(w.bajaDesde+'T12:00:00'))/86400000)+1)} días</div>`:''}
         </div>
         <span style="background:var(--red);color:#fff;font-size:11px;font-weight:800;padding:4px 10px;border-radius:20px">🤒 BAJA</span>
       </div>
-      ${sust
+      ${catDe(w)!=='limpieza' ? `<div style="font-size:12px;color:var(--gray);margin-bottom:10px">Si viene un sustituto, añádelo en Plantilla con su propio llavero.</div>` : sust
         ? `<div style="background:#fffbeb;border:1.5px solid var(--amber);border-radius:10px;padding:10px;margin-bottom:10px;display:flex;align-items:center;gap:8px">
             <div class="av c${sust.ci}" style="width:32px;height:32px;font-size:11px;flex-shrink:0">${ini(sust.name)}</div>
             <div style="flex:1;font-size:13px;font-weight:700">🔄 Sustituto: ${sust.name}</div>
@@ -4908,19 +5035,8 @@ function subPersonal(cual){
 }
 
 function rellenarSelectoresAusencias(){
-  const activos=S.workers;   // todos, incluidos sustitutos
-  const sel=document.getElementById('au-trab');
-  if(sel && sel.options.length<=0){
-    sel.innerHTML=activos.map(w=>`<option value="${w.id}">${w.name}</option>`).join('');
-  }
-  const filtro=document.getElementById('au-f-trab');
-  if(filtro && filtro.options.length<=1){
-    activos.forEach(w=>{
-      const o=document.createElement('option');
-      o.value=w.id; o.textContent=w.name;
-      filtro.appendChild(o);
-    });
-  }
+  _opcionesPersonal(document.getElementById('au-trab'));
+  _opcionesPersonal(document.getElementById('au-f-trab'),'Todos los trabajadores');
   // Fechas por defecto: hoy
   const hoy=new Date().toISOString().split('T')[0];
   const ini=document.getElementById('au-ini');
@@ -4998,7 +5114,7 @@ function renderAusencias(){
 
   const hoy=new Date().toISOString().split('T')[0];
   cont.innerHTML=lista.map(a=>{
-    const w=S.workers.find(x=>x.id===a.trabajador_id);
+    const w=buscaP(a.trabajador_id);
     const t=AU_TIPOS[a.tipo]||AU_TIPOS.falta;
     const dias=_diasEntre(a.fecha_inicio,a.fecha_fin);
     const enCurso=a.fecha_inicio<=hoy && a.fecha_fin>=hoy;
@@ -5041,7 +5157,7 @@ async function renderResumenAusencias(){
 
   const porTrab={};
   delAnyo.forEach(a=>{
-    if(!porTrab[a.trabajador_id]) porTrab[a.trabajador_id]={w:S.workers.find(x=>x.id===a.trabajador_id), total:0, tipos:{}};
+    if(!porTrab[a.trabajador_id]) porTrab[a.trabajador_id]={w:buscaP(a.trabajador_id), total:0, tipos:{}};
     const d=_diasEntre(a.fecha_inicio,a.fecha_fin);
     porTrab[a.trabajador_id].total+=d;
     porTrab[a.trabajador_id].tipos[a.tipo]=(porTrab[a.trabajador_id].tipos[a.tipo]||0)+d;
@@ -5506,18 +5622,23 @@ async function _miPremio(worker){
   return todos.find(r=>r.w.id===worker.id)||null;
 }
 
-function prepararFichajes(){
+async function prepararFichajes(){
   const mes=document.getElementById('fi-mes');
   if(mes && !mes.value) mes.value=new Date().toISOString().slice(0,7);
-  const sel=document.getElementById('fi-trab');
-  if(sel && sel.options.length<=1){
-    S.workers.forEach(w=>{
-      const o=document.createElement('option');
-      o.value=w.id; o.textContent=w.name;
-      sel.appendChild(o);
-    });
+  await cargarExs();
+  const cat=document.getElementById('fi-cat');
+  if(cat){
+    cat.style.display=S.catOk?'':'none';
+    if(cat.options.length<=1) cat.insertAdjacentHTML('beforeend',Object.keys(CATS).map(c=>`<option value="${c}">${CATS[c].l}</option>`).join(''));
   }
+  _opcionesPersonal(document.getElementById('fi-trab'),'Todas las personas',true);
   cargarFichajes();
+}
+// Fichajes del mes según los filtros de puesto y persona
+function _fichajesFiltrados(){
+  const fT=document.getElementById('fi-trab')?.value||'';
+  const fC=document.getElementById('fi-cat')?.value||'';
+  return fichajesMes.filter(f=>(!fT||f.trabajador_id===fT)&&(!fC||catDe(buscaP(f.trabajador_id))===fC));
 }
 
 async function cargarFichajes(){
@@ -5564,15 +5685,14 @@ function _fmtMin(m){
 }
 
 function renderFichajes(){
-  const fT=document.getElementById('fi-trab')?.value||'';
-  const lista=fichajesMes.filter(f=>!fT||f.trabajador_id===fT);
+  const lista=_fichajesFiltrados();
 
   // Resumen por trabajador
   const res=document.getElementById('fi-resumen');
   if(res){
     const porTrab={};
     _diasFichaje(lista).forEach(d=>{
-      if(!porTrab[d.trabajador_id]) porTrab[d.trabajador_id]={w:S.workers.find(x=>x.id===d.trabajador_id), dias:0, mins:0, sinCerrar:0};
+      if(!porTrab[d.trabajador_id]) porTrab[d.trabajador_id]={w:buscaP(d.trabajador_id), dias:0, mins:0, sinCerrar:0};
       porTrab[d.trabajador_id].dias++;
       porTrab[d.trabajador_id].mins+=d.mins;
       if(d.abierto) porTrab[d.trabajador_id].sinCerrar++;
@@ -5603,7 +5723,7 @@ function renderFichajes(){
 
   cont.innerHTML=`<div style="font-size:11px;font-weight:800;color:var(--gray);text-transform:uppercase;letter-spacing:.5px;margin-bottom:9px">Detalle por día</div>`
    + _diasFichaje(lista).map(f=>{
-      const w=S.workers.find(x=>x.id===f.trabajador_id);
+      const w=buscaP(f.trabajador_id);
       const tramosTxt=f.tramos.map(t=>`<div>${_hm(t.hora_entrada)} → ${t.hora_salida?_hm(t.hora_salida):'<span style="color:var(--amber)">…</span>'}</div>`).join('');
       const m=f.mins;
       const abierto=f.abierto;
@@ -5625,8 +5745,7 @@ function renderFichajes(){
 
 function exportarFichajesPDF(){
   const mes=document.getElementById('fi-mes')?.value||new Date().toISOString().slice(0,7);
-  const fT=document.getElementById('fi-trab')?.value||'';
-  const lista=fichajesMes.filter(f=>!fT||f.trabajador_id===fT);
+  const lista=_fichajesFiltrados();
   if(!lista.length){ toast('No hay fichajes este mes',true); return; }
 
   const nombreMes=new Date(mes+'-01T12:00:00').toLocaleDateString('es-ES',{month:'long',year:'numeric'});
@@ -5634,15 +5753,15 @@ function exportarFichajesPDF(){
   // Agrupar por trabajador
   const porTrab={};
   _diasFichaje(lista).forEach(d=>{
-    if(!porTrab[d.trabajador_id]) porTrab[d.trabajador_id]={w:S.workers.find(x=>x.id===d.trabajador_id), filas:[], mins:0};
+    if(!porTrab[d.trabajador_id]) porTrab[d.trabajador_id]={w:buscaP(d.trabajador_id), filas:[], mins:0};
     porTrab[d.trabajador_id].filas.push(d);
     porTrab[d.trabajador_id].mins+=d.mins;
   });
 
-  const bloques=Object.values(porTrab).filter(t=>t.w).map(t=>{
+  const bloques=Object.values(porTrab).filter(t=>t.w).sort((a,b)=>a.w.name.localeCompare(b.w.name,'es',{numeric:true})).map(t=>{
     t.filas.sort((a,b)=>a.fecha.localeCompare(b.fecha));
     return `<div class="bloque">
-      <div class="cab"><span class="nom">${t.w.nombre||t.w.name}</span><span class="tot">Total: ${_fmtMin(t.mins)}</span></div>
+      <div class="cab"><span class="nom">${_escN(t.w.name)} · ${CATS[catDe(t.w)].l}</span><span class="tot">Total: ${_fmtMin(t.mins)}</span></div>
       <table>
         <thead><tr><th>Fecha</th><th>Entrada</th><th>Salida</th><th>Horas</th></tr></thead>
         <tbody>
@@ -5687,10 +5806,10 @@ function exportarFichajesPDF(){
     @media print{@page{size:A4;margin:14mm 12mm} body{padding:0} .bloque{page-break-inside:avoid}}
   </style></head><body>
     <h1>IES Gregorio Prieto · Registro horario</h1>
-    <div class="meta">Personal de limpieza · ${nombreMes}</div>
+    <div class="meta">${document.getElementById('fi-cat')?.value?CATS[document.getElementById('fi-cat').value].l:'Personal no docente'} · ${nombreMes}</div>
     ${bloques}
     <div class="pie">
-      Registro de jornada conforme al art. 34.9 del Estatuto de los Trabajadores.
+      Registro de jornada (para el personal laboral, conforme al art. 34.9 del Estatuto de los Trabajadores).
       Documento conservado durante cuatro años a disposición del trabajador,
       sus representantes legales y la Inspección de Trabajo.
     </div>
@@ -5915,9 +6034,7 @@ let dldTotal=4;   // días que corresponden a cada trabajador este curso
 
 function rellenarSelectorDld(){
   const sel=document.getElementById('dld-trab');
-  if(sel && !sel.options.length){
-    sel.innerHTML=S.workers.map(w=>`<option value="${w.id}">${w.name}</option>`).join('');
-  }
+  _opcionesPersonal(sel);
   const f=document.getElementById('dld-fecha');
   if(f && !f.value) f.value=new Date().toISOString().split('T')[0];
   const t=document.getElementById('dld-total');
@@ -5978,7 +6095,7 @@ async function guardarDld(){
   // Avisar si ya ha agotado sus días
   const usados=dldRegistros.filter(d=>d.trabajador_id===wid).length;
   if(usados>=dldTotal){
-    const w=S.workers.find(x=>x.id===wid);
+    const w=buscaP(wid);
     if(!confirm(`${w?.name} ya ha usado sus ${dldTotal} días.\n\n¿Registrar de todas formas?`)) return;
   }
 
@@ -5996,7 +6113,7 @@ function renderDld(){
   const cont=document.getElementById('dld-list');
   if(!cont) return;
 
-  const filas=S.workers.map(w=>{
+  const filas=personal().map(w=>{
     const suyos=dldRegistros.filter(d=>d.trabajador_id===w.id)
       .sort((a,b)=>b.fecha.localeCompare(a.fecha));
     return {w, usados:suyos.length, restantes:dldTotal-suyos.length, dias:suyos};
